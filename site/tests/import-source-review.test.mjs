@@ -26,6 +26,19 @@ test("preview rejects recognizable credential assignments and private key header
   }
 });
 
+test("screen both the input and the draft before forwarding text", async () => {
+  for (const text of ["(415) 555-0123", "ghp_example1234567", "github_pat_example12345", "sk-example1234567",
+    '"token": "example"', "client_secret=example", "Bearer example12345"]) {
+    assert.throws(() => sourcePacket({ ...raw, model: text }));
+    assert.throws(() => sourcePacket({ ...raw, sources: text }));
+    const report = await reviewSources(sourcePacket(raw), {
+      draft: async () => ({ ...clear, reason: text }), check: async () => assert.fail("unexpected Jev call"),
+    });
+    assert.equal(report.stage, "invalid-draft");
+    assert.ok(!JSON.stringify(report).includes(text));
+  }
+});
+
 test("DeepSeek drafts first and Jev gets that exact draft and its source evidence", async () => {
   const { head, packet } = sourcePacket(raw);
   const run = await reviewSources({ head, packet }, {
@@ -70,7 +83,10 @@ test("requests are bounded and credentials do not cross providers", async () => 
     return new Response(JSON.stringify(data));
   };
   const provider = clients({ DEEPSEEK_API_KEY: "fake-ds", TYPESAFE_API_KEY: "fake-jev" }, get);
-  assert.equal((await reviewSources(sourcePacket(raw), provider)).verdict, "clear");
+  const report = await reviewSources(sourcePacket(raw), provider);
+  assert.equal(report.verdict, "clear");
+  assert.deepEqual(report.requested, { route: "direct", draft: "deepseek-flash", verifier: "jev-1.16.0" });
+  assert.ok(!JSON.stringify(report).includes("fake-"));
   assert.deepEqual(requests.map(r => r.url), ["https://api.deepseek.com/chat/completions", "https://api.typesafe.ai/v1/systemone"]);
   assert.equal(JSON.parse(requests[0].req.body).model, "deepseek-flash");
   assert.deepEqual(requests.map(r => r.req.headers.authorization), ["Bearer fake-ds", "Bearer fake-jev"]);
@@ -86,6 +102,7 @@ test("the loopback route has its own key and does not fall back", async () => {
   });
   const r = await reviewSources(sourcePacket(raw), provider);
   assert.equal(r.stage, "draft-error");
+  assert.deepEqual(r.requested, { route: "nous-proxy", draft: "deepseek/deepseek-v4.1-flash-1214", verifier: "jev-1.16.0" });
   assert.deepEqual(requests, [["http://127.0.0.1:9338/v1/chat/completions", "Bearer fake-proxy"]]);
 });
 
@@ -105,6 +122,9 @@ test("contributors can run the bundled example without keys and verify the same 
   const report = await reviewSources(sourcePacket(raw), { draft: async () => clear, check: async () => low });
   assert.equal(report.evidenceSha256, first.evidenceSha256);
   writeFileSync(receipt, JSON.stringify(report));
+  assert.equal(runCli(example, "--verify", receipt).status, 0);
+  const requested = { route: "direct", draft: "deepseek-flash", verifier: "jev-1.16.0" };
+  writeFileSync(receipt, JSON.stringify({ ...report, requested }));
   assert.equal(runCli(example, "--verify", receipt).status, 0);
   assert.match(report.rulesSha256, /^[a-f0-9]{64}$/);
   writeFileSync(receipt, JSON.stringify({ ...report, rulesSha256: "0".repeat(64) }));
@@ -141,4 +161,42 @@ test("a packet without an independent source record is a no-key, no-send handoff
   assert.equal(result.stage, "missing-source");
   assert.equal(result.verdict, "needs-evidence");
   assert.equal(result.advisory, true);
+});
+
+test("audit only flags a strong unsupported claim, even in an abstention", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "source-audit-"));
+  const packet = join(dir, "packet.json"), receipt = join(dir, "report.json");
+  writeFileSync(packet, JSON.stringify(raw));
+  for (const [unsupported, verdict, flag] of [[.69, "clear", null], [.70, "clear", "unsupported"], [.91, "needs-evidence", "unsupported"], [.1, "defect", null]]) {
+    const report = await reviewSources(sourcePacket(raw), {
+      draft: async () => ({ ...clear, verdict }),
+      check: async () => ({ unsupported, missing: .95, overlooked: .5 }),
+    });
+    writeFileSync(receipt, JSON.stringify(report));
+    const result = runCli(packet, "--audit", receipt);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), {
+      mode: "audit", advisory: true, head: raw.head, evidenceSha256: report.evidenceSha256,
+      rulesSha256: report.rulesSha256, flag,
+    });
+  }
+});
+
+test("audit never reports a negative on an error, missing source, stale or inconsistent report", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "source-audit-"));
+  const packet = join(dir, "packet.json"), receipt = join(dir, "report.json");
+  const report = await reviewSources(sourcePacket(raw), { draft: async () => clear, check: async () => low });
+  const missing = { ...raw, sources: null };
+  for (const [input, saved, status] of [
+    [raw, { ...report, head: "b".repeat(40) }, 1], [raw, { ...report, flags: ["unsupported"] }, 2],
+    [raw, { ...report, requested: { route: "direct", draft: "other", verifier: "jev-1.16.0" } }, 2],
+    [raw, { ...report, stage: "verifier-error" }, 2], [raw, { ...report, scores: {} }, 2],
+    [missing, await reviewSources(sourcePacket(missing)), 2],
+  ]) {
+    writeFileSync(packet, JSON.stringify(input));
+    writeFileSync(receipt, JSON.stringify(saved));
+    const result = runCli(packet, "--audit", receipt);
+    assert.equal(result.status, status);
+    assert.equal(result.stdout, "");
+  }
 });
