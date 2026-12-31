@@ -27,16 +27,7 @@ The second round asked about single sentences. A whole pull request has dozens, 
 
 ## Try DeepSeek and Jev on an import's sources
 
-This is a manual check of one building's geometry sources, not a review of a whole pull request. Before running it, check out the trusted tools from `main`. With the [import skill](../.agents/skills/import-buildings/SKILL.md) open, copy the relevant public model notes and source excerpt from the same PR head into a local JSON file. Use `head` for the full commit SHA, `model` for the public note, and `sources` for the excerpt (or `null` if none is available). Do not include private data, credentials, unrelated files, or whole PR descriptions. The command does not fetch or verify the head itself; compare it with the live PR before relying on the report.
-
-```sh
-node site/scripts/import-source-review.mjs packet.json
-node site/scripts/import-source-review.mjs packet.json --send
-```
-
-The first command previews the size and revision without sending any text or needing keys. The second sends those two excerpts to DeepSeek, validates its answer, then asks Jev if it missed a specific problem, cleared the check without enough evidence, or made an unsupported claim. It keeps the draft and each flag in the local report. For a live call, set `TYPESAFE_API_KEY` and `DEEPSEEK_API_KEY` in the environment. If using the Hermes Nous proxy instead of a DeepSeek key, set `SOURCE_REVIEW_PROXY_PORT` and `SOURCE_REVIEW_PROXY_TOKEN` for an authenticated proxy on loopback. The runner makes at most one request to each provider and does not fall back to another route. Test with `node --test site/tests/import-source-review.test.mjs` without keys.
-
-A clear means only that the excerpts document the geometry input and its stated terms. It does not clear the building's design rights or allow a merge. Read any uncertain result yourself. Nothing here changes Claude's review, the queue, or GitHub Actions.
+The [contributor guide](import-source-review.md) has no-key examples, live commands, and the rules for reading and verifying a saved result. This is a manual source check for one building, separate from whole-PR review.
 
 ## The first round
 
